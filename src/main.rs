@@ -17,7 +17,10 @@ Perintah di bawah dijalankan dari Command Prompt "Run as administrator".
   lablock install [--folder D:\Proyek] [--exempt NAMA_AKUN ...]
   lablock enable | disable | status | uninstall
   lablock check "C:\path\program.exe"
-  lablock log [JUMLAH]      tampilkan program yang terakhir diblokir (bawaan 20)
+  lablock log [JUMLAH]      tampilkan aktivitas terakhir (bawaan 20)
+  lablock export FILE       simpan pengaturan ke file (untuk PC lain)
+  lablock import FILE       pakai pengaturan dari file
+  lablock set-password PW   atur password buka-kunci (Ctrl+Alt+Shift+L di PC mahasiswa)
 "#;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,6 +81,22 @@ Perintah di bawah dijalankan dari Command Prompt "Run as administrator".
             }
             None => { eprintln!("Pemakaian: lablock check \"C:\\path\\program.exe\""); 1 }
         },
+        "export" | "import" | "set-password" if args.len() < 2 => {
+            eprintln!("Pemakaian: lablock {cmd} <{}>", if cmd == "set-password" { "PASSWORD" } else { "FILE" });
+            1
+        }
+        "export" => match Config::load().and_then(|c| admin::export_to(&c, &args[1])) {
+            Ok(m) => { println!("{m}"); 0 }
+            Err(e) => { eprintln!("{e}"); 1 }
+        },
+        "import" => match admin::import_from(&args[1]) {
+            Ok((_, m)) => { println!("{m}"); 0 }
+            Err(e) => { eprintln!("{e}"); 1 }
+        },
+        "set-password" => match Config::load().and_then(|mut c| admin::set_unlock_password(&mut c, &args[1])) {
+            Ok(m) => { println!("{m}"); 0 }
+            Err(e) => { eprintln!("{e}"); 1 }
+        },
         "log" => {
             let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20);
             let entries = admin::recent_log(n);
@@ -85,7 +104,12 @@ Perintah di bawah dijalankan dari Command Prompt "Run as administrator".
                 println!("Belum ada program yang diblokir.");
             }
             for e in entries.iter().rev() {
-                println!("{}  {:<12} {:<14} {}  ({})", e.time, e.computer, e.user, e.program, e.path);
+                let who = if e.student.is_empty() { e.user.clone() } else { format!("{} [{}]", e.user, e.student) };
+                if e.program == "-" {
+                    println!("{}  {:<12} {:<30} {}", e.time, e.computer, who, e.reason);
+                } else {
+                    println!("{}  {:<12} {:<30} DIBLOKIR {}  ({})", e.time, e.computer, who, e.program, e.path);
+                }
             }
             0
         }

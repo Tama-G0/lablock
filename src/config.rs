@@ -6,6 +6,9 @@ pub const CONFIG_PATH: &str = r"C:\ProgramData\LabLock\config.toml";
 pub const INSTALL_DIR: &str = r"C:\Program Files\LabLock";
 pub const LOG_DIR: &str = r"C:\ProgramData\LabLock\logs";
 pub const SERVICE_NAME: &str = "LabLock";
+/// Folder rahasia (hanya admin & SYSTEM): kunci password buka-kunci.
+pub const SECRET_DIR: &str = r"C:\ProgramData\LabLock\secret";
+pub const UNLOCK_KEY_PATH: &str = r"C:\ProgramData\LabLock\secret\unlock.key";
 /// Mutex global yang dibuat service; agen memakainya untuk tahu service berjalan.
 pub const SERVICE_MUTEX: &str = "Global\\LabLockService";
 
@@ -23,6 +26,12 @@ pub struct Config {
     pub hide_other_drives: bool,
     pub show_notification: bool,
     pub check_interval_ms: u64,
+    pub require_identity: bool,
+    pub nim_min_length: usize,
+    pub per_student_folder: bool,
+    pub lock_appearance: bool,
+    pub wallpaper: String,
+    pub unlock_salt: String,
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -76,6 +85,12 @@ impl Default for Config {
             hide_other_drives: true,
             show_notification: true,
             check_interval_ms: 500,
+            require_identity: true,
+            nim_min_length: 5,
+            per_student_folder: true,
+            lock_appearance: true,
+            wallpaper: String::new(),
+            unlock_salt: String::new(),
         }
     }
 }
@@ -161,6 +176,30 @@ show_notification = {notify}
 
 # Seberapa sering pemeriksaan dilakukan (milidetik).
 check_interval_ms = {interval}
+
+# ---------------------------------------------------------------- Identitas
+# Tampilkan layar "Masukkan NIM dan Nama" setiap kali mahasiswa login.
+# NIM dicatat di log aktivitas.
+require_identity = {identity}
+
+# Panjang minimal NIM.
+nim_min_length = {nim_len}
+
+# Setiap mahasiswa mendapat subfolder sendiri: <project_folder>\<NIM>.
+# File Explorer dikunci ke subfolder itu. (Butuh require_identity = true.)
+per_student_folder = {per_student}
+
+# ---------------------------------------------------------------- Tampilan
+# Kunci wallpaper, tema, tampilan, dan taskbar.
+lock_appearance = {lock_app}
+
+# Wallpaper lab (kosongkan jika tidak dipakai), misal 'C:\Windows\Web\Wallpaper\lab.jpg'.
+# Simpan gambar di folder yang bisa dibaca semua akun.
+wallpaper = '{wallpaper}'
+
+# ---------------------------------------------------------------- Buka kunci sementara
+# Diisi otomatis saat admin mengatur password buka-kunci. Jangan diubah manual.
+unlock_salt = '{salt}'
 "#,
             enabled = self.enabled,
             project = self.project_folder,
@@ -173,6 +212,12 @@ check_interval_ms = {interval}
             hide = self.hide_other_drives,
             notify = self.show_notification,
             interval = self.check_interval_ms,
+            identity = self.require_identity,
+            nim_len = self.nim_min_length,
+            per_student = self.per_student_folder,
+            lock_app = self.lock_appearance,
+            wallpaper = self.wallpaper,
+            salt = self.unlock_salt,
         )
     }
 
@@ -217,6 +262,22 @@ check_interval_ms = {interval}
         }
     }
 
+    /// Folder yang boleh dibuka mahasiswa: subfolder NIM bila diaktifkan.
+    pub fn effective_project_folder(&self, nim: Option<&str>) -> String {
+        let root = self.project_folder.trim().trim_end_matches('\\').to_string();
+        match nim.map(sanitize_nim) {
+            Some(n) if self.per_student_folder && self.require_identity && !n.is_empty() => {
+                format!("{root}\\{n}")
+            }
+            _ => root,
+        }
+    }
+
+    pub fn valid_nim(&self, nim: &str) -> bool {
+        let n = nim.trim();
+        n.len() >= self.nim_min_length.max(1) && n.len() <= 30 && sanitize_nim(n) == n
+    }
+
     /// Huruf drive folder proyek (misal 'D'), jika ada.
     pub fn project_drive(&self) -> Option<char> {
         let c = self.project_folder.trim().chars().next()?;
@@ -226,4 +287,14 @@ check_interval_ms = {interval}
             None
         }
     }
+}
+
+/// NIM hanya boleh huruf, angka, '-', '_' dan '.' (dipakai sebagai nama folder).
+pub fn sanitize_nim(nim: &str) -> String {
+    nim.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect::<String>()
+        .trim_matches('.')
+        .to_string()
 }

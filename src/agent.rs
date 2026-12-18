@@ -1,5 +1,6 @@
 //! Agen yang berjalan di sesi setiap pengguna dan menegakkan aturan.
-use crate::config::{Config, SERVICE_MUTEX};
+use crate::config::{Config, INSTALL_DIR, SERVICE_MUTEX};
+use crate::session::{self, Identity};
 use crate::policy;
 use crate::procs;
 use crate::util::{current_user, file_url_to_path, is_elevated, is_inside, wide};
@@ -14,8 +15,12 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::UI::Shell::{IShellWindows, IWebBrowser2, ShellWindows};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    MessageBoxW, PeekMessageW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG, PM_REMOVE,
+    WM_HOTKEY,
 };
 
 static NOTICE_OPEN: AtomicBool = AtomicBool::new(false);
@@ -30,6 +35,8 @@ pub fn run() {
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         std::mem::forget(_m);
+        // Ctrl+Alt+Shift+L: buka kunci sementara (dosen).
+        let _ = RegisterHotKey(None, HOTKEY_UNLOCK, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 'L' as u32);
     }
 
     let user = current_user();
@@ -39,11 +46,20 @@ pub fn run() {
 
     let mut cfg: Option<Config> = None;
     let mut cfg_mtime = None;
-    let mut last_cfg_check = Instant::now() - Duration::from_secs(60);
-    let mut last_policy = Instant::now() - Duration::from_secs(60);
+    let old = Instant::now() - Duration::from_secs(60);
+    let mut last_cfg_check = old;
+    let mut last_policy = old;
+    let mut last_identity_check = old;
+    let mut last_window_launch = old;
+    let mut identity: Option<Identity> = None;
+    let mut was_unlocked = false;
     let mut allowed_cache: HashSet<u32> = HashSet::new();
 
     loop {
+        if hotkey_pressed() {
+            launch_ui("--unlock");
+        }
+
         // Baca ulang konfigurasi bila berubah (dicek tiap 3 detik).
         if last_cfg_check.elapsed() >= Duration::from_secs(3) {
             last_cfg_check = Instant::now();
@@ -54,23 +70,51 @@ pub fn run() {
                 if let Ok(c) = Config::load() {
                     cfg = Some(c);
                     allowed_cache.clear();
-                    last_policy = Instant::now() - Duration::from_secs(60);
+                    last_policy = old;
                 }
             }
         }
 
         let Some(c) = cfg.clone() else {
-            std::thread::sleep(Duration::from_secs(5));
+            sleep_responsive(Duration::from_secs(2));
             continue;
         };
 
-        if !c.enabled || elevated || c.is_exempt_user(&user) {
+        let unlocked = session::is_unlocked(my_session);
+        if unlocked != was_unlocked {
+            was_unlocked = unlocked;
+            last_policy = old;
+        }
+
+        if !c.enabled || elevated || c.is_exempt_user(&user) || unlocked {
             if last_policy.elapsed() >= Duration::from_secs(10) {
                 policy::clear_user_policies();
                 last_policy = Instant::now();
             }
-            std::thread::sleep(Duration::from_secs(5));
+            sleep_responsive(Duration::from_secs(1));
             continue;
+        }
+
+        // Identitas mahasiswa (NIM) untuk login ini.
+        if last_identity_check.elapsed() >= Duration::from_secs(1) {
+            last_identity_check = Instant::now();
+            let id = session::my_identity();
+            if id != identity {
+                identity = id;
+                if let Some(i) = &identity {
+                    let folder = c.effective_project_folder(Some(&i.nim));
+                    let _ = std::fs::create_dir_all(&folder);
+                }
+            }
+            if c.require_identity && identity.is_none() && last_window_launch.elapsed() >= Duration::from_secs(3) {
+                let open = procs::snapshot()
+                    .iter()
+                    .any(|p| p.name == "lablock-admin.exe" && procs::session_of(p.pid) == Some(my_session));
+                if !open {
+                    last_window_launch = Instant::now();
+                    launch_ui("--identity");
+                }
+            }
         }
 
         if last_policy.elapsed() >= Duration::from_secs(10) {
@@ -83,10 +127,43 @@ pub fn run() {
         if !procs::named_mutex_exists(SERVICE_MUTEX) {
             enforce_processes(&c, my_pid, my_session, &mut allowed_cache);
         }
-        enforce_explorer_windows(&c);
+        let folder = c.effective_project_folder(identity.as_ref().map(|i| i.nim.as_str()));
+        enforce_explorer_windows(&folder);
 
-        std::thread::sleep(Duration::from_millis(c.check_interval_ms.clamp(100, 5000)));
+        sleep_responsive(Duration::from_millis(c.check_interval_ms.clamp(100, 5000)));
     }
+}
+
+const HOTKEY_UNLOCK: i32 = 0x4C4C; // "LL"
+
+fn hotkey_pressed() -> bool {
+    let mut pressed = false;
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_UNLOCK {
+                pressed = true;
+            }
+        }
+    }
+    pressed
+}
+
+/// Tidur sambil tetap memeriksa hotkey.
+fn sleep_responsive(total: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < total {
+        std::thread::sleep(Duration::from_millis(100));
+        if hotkey_pressed() {
+            launch_ui("--unlock");
+        }
+    }
+}
+
+/// Jalankan lablock-admin.exe dalam mode jendela mahasiswa (--identity / --unlock).
+fn launch_ui(mode: &str) {
+    let exe = std::path::Path::new(INSTALL_DIR).join("lablock-admin.exe");
+    let _ = std::process::Command::new(exe).arg(mode).spawn();
 }
 
 fn enforce_processes(cfg: &Config, my_pid: u32, my_session: u32, cache: &mut HashSet<u32>) {
@@ -142,7 +219,7 @@ fn notify(name: &str, reason: &str) {
 
 /// Setiap jendela File Explorer yang membuka lokasi di luar folder proyek
 /// dialihkan kembali ke folder proyek.
-fn enforce_explorer_windows(cfg: &Config) {
+fn enforce_explorer_windows(folder: &str) {
     unsafe {
         let Ok(windows) = CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) else {
             return;
@@ -153,12 +230,12 @@ fn enforce_explorer_windows(cfg: &Config) {
             let Ok(browser) = disp.cast::<IWebBrowser2>() else { continue };
             let url = browser.LocationURL().map(|b| b.to_string()).unwrap_or_default();
             let inside = file_url_to_path(&url)
-                .map(|p| is_inside(&p, &cfg.project_folder))
+                .map(|p| is_inside(&p, folder))
                 .unwrap_or(false);
             if inside {
                 continue;
             }
-            let target = VARIANT::from(BSTR::from(cfg.project_folder.as_str()));
+            let target = VARIANT::from(BSTR::from(folder));
             if browser
                 .Navigate2(&target, None, None, None, None)
                 .is_err()

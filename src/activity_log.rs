@@ -10,9 +10,11 @@ pub struct Entry {
     pub program: String,
     pub path: String,
     pub reason: String,
+    /// "NIM - Nama" mahasiswa yang login (kosong jika tidak ada).
+    pub student: String,
 }
 
-pub const HEADER: &str = "Waktu;Komputer;Akun;Program;Lokasi;Alasan";
+pub const HEADER: &str = "Waktu;Komputer;Akun;Program;Lokasi;Alasan;Mahasiswa";
 
 fn clean(s: &str) -> String {
     s.replace([';', '\r', '\n'], " ")
@@ -20,7 +22,7 @@ fn clean(s: &str) -> String {
 
 impl Entry {
     pub fn to_line(&self) -> String {
-        [&self.time, &self.computer, &self.user, &self.program, &self.path, &self.reason]
+        [&self.time, &self.computer, &self.user, &self.program, &self.path, &self.reason, &self.student]
             .iter()
             .map(|s| clean(s))
             .collect::<Vec<_>>()
@@ -38,7 +40,8 @@ impl Entry {
             user: f[2].into(),
             program: f[3].into(),
             path: f[4].into(),
-            reason: f[5..].join(" "),
+            reason: f[5].into(),
+            student: f.get(6).map(|s| s.to_string()).unwrap_or_default(),
         })
     }
 
@@ -117,6 +120,7 @@ mod tests {
             program: "setup.exe".into(),
             path: r"C:\Users\mhs01\Downloads\setup;x.exe".into(),
             reason: "Hanya aplikasi...".into(),
+            student: "2201001 - Budi".into(),
         };
         let line = e.to_line();
         let back = Entry::parse(&line).unwrap();
@@ -124,6 +128,9 @@ mod tests {
         assert!(Entry::parse(HEADER).is_none());
         assert!(Entry::parse("sep=;").is_none());
         assert!(back.matches("MHS01"));
+        assert_eq!(back.student, "2201001 - Budi");
+        // Format lama (6 kolom) tetap terbaca.
+        assert_eq!(Entry::parse("a;b;c;d;e;f").unwrap().student, "");
 
         let dir = std::env::temp_dir().join("lablock_log_test");
         let _ = std::fs::remove_dir_all(&dir);

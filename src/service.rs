@@ -6,6 +6,8 @@
 use crate::activity_log::{self, Entry};
 use crate::config::{Config, INSTALL_DIR, SERVICE_MUTEX, SERVICE_NAME};
 use crate::procs;
+use crate::session::{self, Identity};
+use crate::unlock;
 use crate::util::wide;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -73,7 +75,19 @@ fn run_service() -> windows_service::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct SessionState {
+    sid: String,
+    user: String,
+    identity: Option<Identity>,
+    unlocked_until: Option<u64>,
+    mutex: Option<HANDLE>,
+}
+
 struct Worker {
+    sessions: HashMap<u32, SessionState>,
+    unlock_key: Option<String>,
+    last_key_read: Instant,
     cfg: Option<Config>,
     cfg_mtime: Option<std::time::SystemTime>,
     last_cfg_check: Instant,
@@ -89,6 +103,9 @@ impl Worker {
     fn new() -> Self {
         let old = Instant::now() - Duration::from_secs(3600);
         Worker {
+            sessions: HashMap::new(),
+            unlock_key: None,
+            last_key_read: old,
             cfg: None,
             cfg_mtime: None,
             last_cfg_check: old,
@@ -108,9 +125,10 @@ impl Worker {
 
         loop {
             self.reload_config();
-            if self.last_agent_check.elapsed() >= Duration::from_secs(3) {
+            if self.last_agent_check.elapsed() >= Duration::from_secs(2) {
                 self.last_agent_check = Instant::now();
                 self.ensure_agents();
+                self.refresh_sessions();
             }
             let interval = match self.cfg.clone() {
                 Some(c) if c.enabled => {
@@ -159,6 +177,9 @@ impl Worker {
                 self.allowed.insert(p.pid);
                 continue;
             }
+            if self.sessions.get(&session).map(|s| s.unlocked_until.is_some()).unwrap_or(false) {
+                continue; // dibuka sementara oleh dosen
+            }
             let Some(owner) = procs::owner(p.pid) else {
                 continue;
             };
@@ -176,7 +197,8 @@ impl Worker {
             };
             if procs::kill(p.pid) {
                 let path = path.unwrap_or_default();
-                self.log(&owner.user, &p.name, &path, &reason);
+                let student = self.student_label(session);
+                self.log(&owner.user, &p.name, &path, &reason, &student);
                 if cfg.show_notification {
                     self.notify(session, &p.name, &reason, &path);
                 }
@@ -184,7 +206,15 @@ impl Worker {
         }
     }
 
-    fn log(&mut self, user: &str, program: &str, path: &str, reason: &str) {
+    fn student_label(&self, session: u32) -> String {
+        self.sessions
+            .get(&session)
+            .and_then(|s| s.identity.as_ref())
+            .map(|i| i.label())
+            .unwrap_or_default()
+    }
+
+    fn log(&mut self, user: &str, program: &str, path: &str, reason: &str, student: &str) {
         // Hindari banjir log bila program yang sama dicoba berulang-ulang.
         let key = (user.to_lowercase(), path.to_lowercase());
         if let Some(t) = self.last_logged.get(&key) {
@@ -203,7 +233,101 @@ impl Worker {
             program: program.into(),
             path: path.into(),
             reason: reason.into(),
+            student: student.into(),
         });
+    }
+
+    fn log_event(&mut self, user: &str, what: &str, student: &str) {
+        let _ = activity_log::append(&Entry {
+            time: activity_log::now_string(),
+            computer: self.computer.clone(),
+            user: user.into(),
+            program: "-".into(),
+            path: "-".into(),
+            reason: what.into(),
+            student: student.into(),
+        });
+    }
+
+    /// Perbarui data tiap sesi: akun, identitas mahasiswa (NIM), dan buka-kunci sementara.
+    fn refresh_sessions(&mut self) {
+        if self.last_key_read.elapsed() >= Duration::from_secs(5) {
+            self.last_key_read = Instant::now();
+            self.unlock_key = std::fs::read_to_string(crate::config::UNLOCK_KEY_PATH)
+                .ok()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty());
+        }
+        let active = active_sessions();
+        // Sesi yang sudah logoff.
+        let gone: Vec<u32> = self.sessions.keys().filter(|s| !active.contains(s)).copied().collect();
+        for s in gone {
+            if let Some(st) = self.sessions.remove(&s) {
+                if let Some(h) = st.mutex {
+                    unsafe {
+                        let _ = CloseHandle(h);
+                    }
+                }
+            }
+        }
+
+        let list = procs::snapshot();
+        for sess in active {
+            // Cari pemilik sesi dari explorer.exe / lablock-agent.exe.
+            let owner = list
+                .iter()
+                .filter(|p| p.name == "explorer.exe" || p.name == "lablock-agent.exe")
+                .filter(|p| procs::session_of(p.pid) == Some(sess))
+                .find_map(|p| procs::owner(p.pid).filter(|o| !o.is_service_account));
+            let Some(owner) = owner else { continue };
+
+            let identity = session::identity_of(&owner.sid, sess);
+            let logon = session::logon_time(sess);
+            let unlocked_until = match (&self.unlock_key, session::unlock_request_of(&owner.sid)) {
+                (Some(key), Some((until, tok))) if unlock::verify(key, sess, logon, until, &tok) => Some(until),
+                _ => None,
+            };
+
+            let st = self.sessions.entry(sess).or_default();
+            let user_changed = st.sid != owner.sid;
+            st.sid = owner.sid.clone();
+            st.user = owner.user.clone();
+            let new_login = identity.is_some() && (user_changed || st.identity != identity);
+            st.identity = identity.clone();
+
+            let was_unlocked = st.unlocked_until;
+            st.unlocked_until = unlocked_until;
+            match (unlocked_until.is_some(), st.mutex) {
+                (true, None) => {
+                    let name = wide(&session::unlock_mutex_name(sess));
+                    st.mutex = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())).ok() };
+                }
+                (false, Some(h)) => {
+                    unsafe {
+                        let _ = CloseHandle(h);
+                    }
+                    st.mutex = None;
+                }
+                _ => {}
+            }
+
+            let label = identity.as_ref().map(|i| i.label()).unwrap_or_default();
+            if new_login {
+                self.log_event(&owner.user, "Login mahasiswa", &label);
+            }
+            match (was_unlocked, unlocked_until) {
+                (None, Some(u)) => {
+                    let mins = u.saturating_sub(unlock::now_unix()).div_ceil(60);
+                    self.log_event(&owner.user, &format!("Dibuka sementara oleh dosen ({mins} menit)"), &label);
+                }
+                (Some(_), None) => {
+                    // Kunci aktif lagi: periksa ulang semua program di sesi ini.
+                    self.allowed.clear();
+                    self.log_event(&owner.user, "Dikunci kembali", &label);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn notify(&mut self, session: u32, program: &str, reason: &str, path: &str) {

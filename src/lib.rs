@@ -17,4 +17,7 @@ pub mod policy;
 pub mod procs;
 #[cfg(windows)]
 pub mod service;
+#[cfg(windows)]
+pub mod session;
+pub mod unlock;
 pub mod util;

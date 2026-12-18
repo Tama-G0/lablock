@@ -1,11 +1,12 @@
 //! Pengaturan registry & Windows yang dipakai LabLock.
-use crate::config::{Config, DATA_DIR, INSTALL_DIR, LOG_DIR};
+use crate::config::{Config, DATA_DIR, INSTALL_DIR, LOG_DIR, SECRET_DIR};
 use crate::util::run;
 use winreg::enums::*;
 use winreg::RegKey;
 
 const EXPLORER_POL: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
 const SYSTEM_POL: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\System";
+const DESKTOP_POL: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop";
 const INSTALLER_POL: &str = r"Software\Policies\Microsoft\Windows\Installer";
 const STORE_POL: &str = r"Software\Policies\Microsoft\WindowsStore";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -101,6 +102,20 @@ pub fn set_folder_permissions(cfg: &Config) -> Vec<String> {
         format!("  [GAGAL] izin {DATA_DIR}: {}", out.trim())
     });
 
+    // Kunci password buka-kunci: hanya admin & SYSTEM.
+    let _ = std::fs::create_dir_all(SECRET_DIR);
+    let _ = run(
+        "icacls",
+        &[
+            SECRET_DIR,
+            "/inheritance:r",
+            "/grant:r",
+            &format!("{SID_ADMINS}:(OI)(CI)F"),
+            "/grant:r",
+            &format!("{SID_SYSTEM}:(OI)(CI)F"),
+        ],
+    );
+
     // Log aktivitas hanya bisa dibaca admin.
     let _ = std::fs::create_dir_all(LOG_DIR);
     let (ok, out) = run(
@@ -160,7 +175,71 @@ pub fn apply_user_policies(cfg: &Config) {
         del_value(&hkcu, EXPLORER_POL, "NoDrives");
         del_value(&hkcu, EXPLORER_POL, "NoViewOnDrive");
     }
+    apply_appearance(&hkcu, cfg);
     let _ = set_dword(&hkcu, MARKER_KEY, "Applied", 1);
+}
+
+const APPEARANCE_SYSTEM: [&str; 5] = [
+    "NoDispCPL",
+    "NoDispAppearancePage",
+    "NoDispBackgroundPage",
+    "NoDispScrSavPage",
+    "NoDispSettingsPage",
+];
+const APPEARANCE_EXPLORER: [&str; 4] = ["NoThemesTab", "LockTaskbar", "NoSetTaskbar", "NoChangeStartMenu"];
+
+/// Kunci wallpaper, tema, tampilan, dan taskbar; pasang wallpaper lab.
+fn apply_appearance(hkcu: &RegKey, cfg: &Config) {
+    if cfg.lock_appearance {
+        let _ = set_dword(hkcu, DESKTOP_POL, "NoChangingWallPaper", 1);
+        for n in APPEARANCE_SYSTEM {
+            let _ = set_dword(hkcu, SYSTEM_POL, n, 1);
+        }
+        for n in APPEARANCE_EXPLORER {
+            let _ = set_dword(hkcu, EXPLORER_POL, n, 1);
+        }
+    } else {
+        clear_appearance(hkcu);
+    }
+    let wp = cfg.wallpaper.trim();
+    if !wp.is_empty() && std::path::Path::new(wp).exists() {
+        if let Ok((k, _)) = hkcu.create_subkey(SYSTEM_POL) {
+            let old: String = k.get_value("Wallpaper").unwrap_or_default();
+            let _ = k.set_value("Wallpaper", &wp.to_string());
+            let _ = k.set_value("WallpaperStyle", &"4".to_string()); // isi layar
+            if !old.eq_ignore_ascii_case(wp) {
+                set_wallpaper_now(wp);
+            }
+        }
+    } else {
+        del_value(hkcu, SYSTEM_POL, "Wallpaper");
+        del_value(hkcu, SYSTEM_POL, "WallpaperStyle");
+    }
+}
+
+fn clear_appearance(hkcu: &RegKey) {
+    del_value(hkcu, DESKTOP_POL, "NoChangingWallPaper");
+    for n in APPEARANCE_SYSTEM {
+        del_value(hkcu, SYSTEM_POL, n);
+    }
+    for n in APPEARANCE_EXPLORER {
+        del_value(hkcu, EXPLORER_POL, n);
+    }
+}
+
+fn set_wallpaper_now(path: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
+    };
+    let mut w = crate::util::wide(path);
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            Some(w.as_mut_ptr() as _),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        );
+    }
 }
 
 /// Hapus pembatasan HKCU (untuk admin / saat LabLock dinonaktifkan).
@@ -177,8 +256,9 @@ pub fn clear_user_policies() {
     for n in ["NoRun", "NoControlPanel", "NoFolderOptions", "NoDrives", "NoViewOnDrive"] {
         del_value(&hkcu, EXPLORER_POL, n);
     }
-    for n in ["DisableTaskMgr", "DisableRegistryTools"] {
+    for n in ["DisableTaskMgr", "DisableRegistryTools", "Wallpaper", "WallpaperStyle"] {
         del_value(&hkcu, SYSTEM_POL, n);
     }
+    clear_appearance(&hkcu);
     let _ = set_dword(&hkcu, MARKER_KEY, "Applied", 0);
 }

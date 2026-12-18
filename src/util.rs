@@ -129,6 +129,12 @@ mod tests {
         assert!(c.is_blocked_name("Taskmgr.exe"));
         assert!(c.is_blocked_from_shell("cmd.exe"));
         assert_eq!(c.project_drive(), Some('D'));
+        assert_eq!(c.effective_project_folder(Some("2201001")), r"D:\Proyek\2201001");
+        assert_eq!(c.effective_project_folder(Some("../..")), r"D:\Proyek");
+        assert_eq!(c.effective_project_folder(None), r"D:\Proyek");
+        assert!(c.valid_nim("2201001"));
+        assert!(!c.valid_nim("12"));
+        assert!(!c.valid_nim("22 01/001"));
         let parsed: Config = toml::from_str(&c.to_commented_toml()).unwrap();
         assert_eq!(parsed.denied_paths, c.denied_paths);
         assert_eq!(parsed.project_folder, c.project_folder);

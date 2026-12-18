@@ -1,7 +1,7 @@
 //! Logika admin yang dipakai bersama oleh CLI (lablock.exe) dan UI (lablock-admin.exe).
-use crate::config::{Config, CONFIG_PATH, DATA_DIR, INSTALL_DIR};
+use crate::config::{Config, CONFIG_PATH, DATA_DIR, INSTALL_DIR, SECRET_DIR, UNLOCK_KEY_PATH};
 use crate::service::control as svc;
-use crate::{activity_log, policy, util};
+use crate::{activity_log, policy, unlock, util};
 use std::path::PathBuf;
 
 pub const PROGRAM_FILES: [&str; 4] = ["lablock.exe", "lablock-agent.exe", "lablock-service.exe", "lablock-admin.exe"];
@@ -169,4 +169,87 @@ pub fn service_running() -> Option<bool> {
 /// Entri log aktivitas terbaru (paling baru di depan).
 pub fn recent_log(limit: usize) -> Vec<activity_log::Entry> {
     activity_log::read_recent(limit)
+}
+
+// ---------------------------------------------------------------- password buka-kunci
+
+pub fn unlock_password_set(cfg: &Config) -> bool {
+    !cfg.unlock_salt.is_empty() && read_unlock_key().map(|k| !k.is_empty()).unwrap_or(false)
+}
+
+pub fn read_unlock_key() -> Option<String> {
+    std::fs::read_to_string(UNLOCK_KEY_PATH).ok().map(|s| s.trim().to_string())
+}
+
+fn write_unlock_key(key: &str) -> Result<(), String> {
+    std::fs::create_dir_all(SECRET_DIR).map_err(|e| e.to_string())?;
+    std::fs::write(UNLOCK_KEY_PATH, key).map_err(|e| format!("Gagal menyimpan kunci: {e}"))
+}
+
+/// Atur (atau ganti) password buka-kunci. Mengubah `cfg.unlock_salt` lalu menyimpannya.
+pub fn set_unlock_password(cfg: &mut Config, password: &str) -> Result<String, String> {
+    if password.chars().count() < 6 {
+        return Err("Password minimal 6 karakter.".into());
+    }
+    if !util::is_elevated() {
+        return Err("Harus dijalankan sebagai administrator.".into());
+    }
+    let salt = unlock::new_salt();
+    let key = unlock::derive_key(&salt, password);
+    write_unlock_key(&key)?;
+    cfg.unlock_salt = salt;
+    // Simpan hanya salt ke konfigurasi yang sedang berlaku (pengaturan lain tidak ikut tersimpan).
+    let mut on_disk = Config::load().unwrap_or_else(|_| cfg.clone());
+    on_disk.unlock_salt = cfg.unlock_salt.clone();
+    on_disk.write_with_comments().map_err(|e| format!("Gagal menyimpan: {e}"))?;
+    Ok("Password buka-kunci disimpan. Di PC mahasiswa tekan Ctrl+Alt+Shift+L.".into())
+}
+
+// ---------------------------------------------------------------- export / import
+
+#[derive(serde::Deserialize, Default)]
+struct ExportExtra {
+    #[serde(default)]
+    unlock_key: String,
+}
+
+/// Export pengaturan (termasuk kunci password buka-kunci bila ada) ke file.
+pub fn export_to(cfg: &Config, path: &str) -> Result<String, String> {
+    let mut text = cfg.to_commented_toml();
+    if let Some(k) = read_unlock_key().filter(|k| !k.is_empty() && !cfg.unlock_salt.is_empty()) {
+        text.push_str(&format!(
+            "\n# Kunci password buka-kunci (rahasia). Simpan file ini dengan aman.\nunlock_key = '{k}'\n"
+        ));
+    }
+    std::fs::write(path, text).map_err(|e| format!("Gagal export: {e}"))?;
+    Ok(format!("Pengaturan diexport ke {path}"))
+}
+
+/// Baca file export. Mengembalikan konfigurasi dan kunci buka-kunci (jika ada).
+pub fn read_export(path: &str) -> Result<(Config, Option<String>), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Gagal membaca {path}: {e}"))?;
+    let cfg: Config = toml::from_str(&text).map_err(|e| format!("Format file salah: {e}"))?;
+    let extra: ExportExtra = toml::from_str(&text).unwrap_or_default();
+    let key = Some(extra.unlock_key).filter(|k| !k.is_empty() && !cfg.unlock_salt.is_empty());
+    Ok((cfg, key))
+}
+
+/// Import file export ke komputer ini dan langsung berlakukan.
+/// Akun yang menjalankan import tetap dikecualikan agar admin tidak terkunci.
+pub fn import_from(path: &str) -> Result<(Config, String), String> {
+    let (mut cfg, key) = read_export(path)?;
+    let me = util::current_user();
+    if !me.is_empty() && !cfg.is_exempt_user(&me) {
+        cfg.exempt_users.push(me);
+    }
+    if let Some(k) = &key {
+        write_unlock_key(k)?;
+    }
+    save(&cfg)?;
+    Ok((cfg, format!("Pengaturan diimport dari {path} dan langsung berlaku.")))
+}
+
+/// Simpan kunci hasil import (dipakai setelah install dari halaman Pasang).
+pub fn store_imported_key(key: &str) -> Result<(), String> {
+    write_unlock_key(key)
 }

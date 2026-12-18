@@ -81,6 +81,8 @@ pub fn kill(pid: u32) -> bool {
 pub struct Owner {
     /// Nama akun (tanpa domain).
     pub user: String,
+    /// SID akun, misal S-1-5-21-...
+    pub sid: String,
     /// SID akun layanan bawaan (SYSTEM, LOCAL SERVICE, NETWORK SERVICE, DWM, UMFD, dll.)
     pub is_service_account: bool,
     /// Berjalan dengan hak administrator (Run as administrator).
@@ -148,7 +150,7 @@ pub fn owner(pid: u32) -> Option<Owner> {
             || domain == "window manager"
             || domain == "font driver host"
             || user.is_empty();
-        Some(Owner { user, is_service_account, elevated })
+        Some(Owner { user, sid: sid_str, is_service_account, elevated })
     }
 }
 
