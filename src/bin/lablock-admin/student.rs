@@ -122,8 +122,8 @@ impl eframe::App for IdentityApp {
                             // Kolom isian terlihat jelas di atas kartu putih.
                             let v = ui.visuals_mut();
                             v.extreme_bg_color = Color32::from_gray(243);
-                            v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_gray(170));
-                            v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_gray(120));
+                            v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(170));
+                            v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(120));
                             ui.label(RichText::new("Masukkan identitas Anda").size(20.0).strong());
                             ui.label(RichText::new("Identitas dicatat selama Anda memakai komputer ini.").color(GRAY));
                             ui.add_space(12.0);
