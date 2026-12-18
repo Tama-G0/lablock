@@ -53,7 +53,7 @@ Perintah di bawah dijalankan dari Command Prompt "Run as administrator".
             println!("Memasang LabLock...");
             print(admin::install(&cfg))
         }
-        "uninstall" => print(admin::uninstall()),
+        "uninstall" => print(admin::uninstall(true)),
         "enable" | "disable" => match admin::set_enabled(cmd == "enable") {
             Ok(m) => { println!("{m}"); 0 }
             Err(e) => { eprintln!("{e}"); 1 }

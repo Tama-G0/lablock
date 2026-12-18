@@ -79,6 +79,7 @@ pub fn install(cfg: &Config) -> (bool, Vec<String>) {
     log.extend(policy::set_folder_permissions(&cfg));
     log.extend(policy::apply_machine_policies());
     log.extend(policy::register_autostart());
+    policy::register_uninstall_entry(&cfg);
     match svc::install_and_start() {
         Ok(_) => log.push("[OK] Service LabLock (SYSTEM) terpasang dan berjalan".into()),
         Err(e) => {
@@ -120,12 +121,23 @@ pub fn set_enabled(on: bool) -> Result<String, String> {
     })
 }
 
-pub fn uninstall() -> (bool, Vec<String>) {
+/// Hapus LabLock sepenuhnya dalam satu langkah.
+/// `backup_logs` = salin log aktivitas ke Desktop admin sebelum dihapus.
+pub fn uninstall(backup_logs: bool) -> (bool, Vec<String>) {
     let mut log = vec![];
     if !util::is_elevated() {
         log.push("Harus dijalankan sebagai administrator.".into());
         return (false, log);
     }
+    // 1. Backup log.
+    if backup_logs {
+        match backup_logs_to_desktop() {
+            Ok(Some(dir)) => log.push(format!("[OK] Log disalin ke {dir}")),
+            Ok(None) => {}
+            Err(e) => log.push(format!("[PERINGATAN] Backup log gagal: {e}")),
+        }
+    }
+    // 2. Matikan & hapus service, autostart, kebijakan.
     if let Ok(mut cfg) = Config::load() {
         cfg.enabled = false;
         let _ = cfg.write_with_comments();
@@ -133,16 +145,74 @@ pub fn uninstall() -> (bool, Vec<String>) {
     svc::uninstall();
     policy::unregister_autostart();
     policy::remove_machine_policies();
+    let me = std::process::id().to_string();
     let _ = util::run("taskkill", &["/F", "/IM", "lablock-agent.exe"]);
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    for f in ["lablock-agent.exe", "lablock-service.exe"] {
-        let _ = std::fs::remove_file(PathBuf::from(INSTALL_DIR).join(f));
-    }
+    let _ = util::run("taskkill", &["/F", "/IM", "lablock-admin.exe", "/FI", &format!("PID ne {me}")]);
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    log.push("[OK] Service, autostart, dan kebijakan Windows dihapus".into());
+
+    // 3. Cabut pembatasan dari semua akun (tanpa perlu login satu per satu).
+    log.extend(policy::clean_all_user_profiles().into_iter().map(|l| l.trim().to_string()));
+
+    // 4. Hapus data & daftar di Settings > Apps, lalu folder program.
+    policy::remove_uninstall_entry();
     let _ = std::fs::remove_dir_all(DATA_DIR);
-    log.push("[OK] Service, autostart, kebijakan, konfigurasi, dan log dihapus.".into());
-    log.push(format!("Hapus folder {INSTALL_DIR} secara manual jika masih ada."));
-    log.push("Catatan: pembatasan per akun mahasiswa dicabut otomatis jika LabLock dinonaktifkan dan akun itu login sekali sebelum uninstall.".into());
+    schedule_delete_install_dir();
+    log.push("[OK] Pengaturan dan data LabLock dihapus".into());
+    log.push("Selesai. Restart komputer agar semua perubahan berlaku penuh.".into());
     (true, log)
+}
+
+/// Salin folder log ke Desktop admin. Ok(None) jika tidak ada log.
+fn backup_logs_to_desktop() -> Result<Option<String>, String> {
+    let src = std::path::Path::new(crate::config::LOG_DIR);
+    let files: Vec<_> = std::fs::read_dir(src)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect())
+        .unwrap_or_default();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let desktop = std::env::var("USERPROFILE").map(|p| format!(r"{p}\Desktop")).map_err(|e| e.to_string())?;
+    let stamp = activity_log::now_string()[..10].to_string();
+    let dst = format!(r"{desktop}\LabLock-log-{stamp}");
+    std::fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
+    for f in files {
+        if let Some(name) = f.file_name() {
+            std::fs::copy(&f, std::path::Path::new(&dst).join(name)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Some(dst))
+}
+
+/// Hapus folder program setelah aplikasi ini ditutup (file .exe yang sedang
+/// berjalan tidak bisa dihapus langsung). Cadangan: dihapus saat restart.
+fn schedule_delete_install_dir() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let pid = std::process::id();
+    let script = format!(
+        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; \
+         Remove-Item -LiteralPath '{INSTALL_DIR}' -Recurse -Force -ErrorAction SilentlyContinue"
+    );
+    let _ = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn();
+
+    // Cadangan: tandai untuk dihapus saat restart.
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+    let mut paths: Vec<String> = std::fs::read_dir(INSTALL_DIR)
+        .map(|rd| rd.flatten().map(|e| e.path().display().to_string()).collect())
+        .unwrap_or_default();
+    paths.push(INSTALL_DIR.to_string());
+    for p in paths {
+        let w = util::wide(&p);
+        unsafe {
+            let _ = MoveFileExW(PCWSTR(w.as_ptr()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+    }
 }
 
 /// Apakah program di `path` boleh dijalankan menurut `cfg`?

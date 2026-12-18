@@ -253,12 +253,154 @@ pub fn clear_user_policies() {
     if applied != 1 {
         return;
     }
+    clear_policies_in(&hkcu);
+    let _ = set_dword(&hkcu, MARKER_KEY, "Applied", 0);
+}
+
+/// Hapus semua nilai yang pernah dipasang LabLock di satu hive pengguna.
+fn clear_policies_in(root: &RegKey) {
     for n in ["NoRun", "NoControlPanel", "NoFolderOptions", "NoDrives", "NoViewOnDrive"] {
-        del_value(&hkcu, EXPLORER_POL, n);
+        del_value(root, EXPLORER_POL, n);
     }
     for n in ["DisableTaskMgr", "DisableRegistryTools", "Wallpaper", "WallpaperStyle"] {
-        del_value(&hkcu, SYSTEM_POL, n);
+        del_value(root, SYSTEM_POL, n);
     }
-    clear_appearance(&hkcu);
-    let _ = set_dword(&hkcu, MARKER_KEY, "Applied", 0);
+    clear_appearance(root);
+}
+
+/// Cabut pembatasan LabLock dari SEMUA akun di komputer ini, termasuk akun yang
+/// sedang tidak login (hive NTUSER.DAT dimuat sementara). Dipakai saat uninstall.
+pub fn clean_all_user_profiles() -> Vec<String> {
+    let mut log = vec![];
+    enable_privilege("SeBackupPrivilege");
+    enable_privilege("SeRestorePrivilege");
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let hku = RegKey::predef(HKEY_USERS);
+    let Ok(list) = hklm.open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList") else {
+        return log;
+    };
+    let mut cleaned = 0;
+    for sid in list.enum_keys().flatten() {
+        if !sid.starts_with("S-1-5-21-") {
+            continue; // hanya akun pengguna biasa
+        }
+        // Akun yang sedang login: hive sudah dimuat.
+        if let Ok(root) = hku.open_subkey_with_flags(&sid, KEY_ALL_ACCESS) {
+            if remove_lablock_from(&root) {
+                cleaned += 1;
+            }
+            continue;
+        }
+        // Akun yang tidak login: muat NTUSER.DAT sementara.
+        let Ok(profile) = list.open_subkey(&sid).and_then(|k| k.get_value::<String, _>("ProfileImagePath")) else {
+            continue;
+        };
+        let profile = expand_env(&profile);
+        let dat = format!(r"{profile}\NTUSER.DAT");
+        if !std::path::Path::new(&dat).exists() {
+            continue;
+        }
+        const TMP: &str = "LabLockCleanup";
+        if load_hive(TMP, &dat) {
+            if let Ok(root) = hku.open_subkey_with_flags(TMP, KEY_ALL_ACCESS) {
+                if remove_lablock_from(&root) {
+                    cleaned += 1;
+                }
+            }
+            unload_hive(TMP);
+        }
+    }
+    log.push(format!("  [OK] Pembatasan dicabut dari {cleaned} akun pengguna"));
+    log
+}
+
+fn remove_lablock_from(root: &RegKey) -> bool {
+    if root.open_subkey(MARKER_KEY).is_err() {
+        return false; // akun ini tidak pernah dikunci LabLock
+    }
+    clear_policies_in(root);
+    let _ = root.delete_subkey_all(MARKER_KEY);
+    true
+}
+
+fn expand_env(s: &str) -> String {
+    let mut out = s.to_string();
+    for (k, v) in std::env::vars() {
+        out = out.replace(&format!("%{k}%"), &v).replace(&format!("%{}%", k.to_uppercase()), &v);
+    }
+    out
+}
+
+fn load_hive(name: &str, file: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegLoadKeyW, HKEY_USERS as HKU};
+    let n = crate::util::wide(name);
+    let f = crate::util::wide(file);
+    unsafe { RegLoadKeyW(HKU, PCWSTR(n.as_ptr()), PCWSTR(f.as_ptr())).is_ok() }
+}
+
+fn unload_hive(name: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegUnLoadKeyW, HKEY_USERS as HKU};
+    let n = crate::util::wide(name);
+    // Pastikan semua handle ke hive sudah ditutup sebelum unload.
+    for _ in 0..5 {
+        if unsafe { RegUnLoadKeyW(HKU, PCWSTR(n.as_ptr())) }.is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+fn enable_privilege(name: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut tok).is_err() {
+            return;
+        }
+        let mut luid = LUID::default();
+        let n = crate::util::wide(name);
+        if LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(n.as_ptr()), &mut luid).is_ok() {
+            let tp = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+            };
+            let _ = AdjustTokenPrivileges(tok, false, Some(&tp), 0, None, None);
+        }
+        let _ = CloseHandle(tok);
+    }
+}
+
+// ---------------------------------------------------------------- Settings > Apps
+
+const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LabLock";
+
+/// Daftarkan LabLock di Settings > Apps / Control Panel > Programs and Features.
+pub fn register_uninstall_entry(cfg: &Config) {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok((k, _)) = hklm.create_subkey(UNINSTALL_KEY) else { return };
+    let admin = format!(r"{INSTALL_DIR}\lablock-admin.exe");
+    let size_kb: u32 = std::fs::read_dir(INSTALL_DIR)
+        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| (m.len() / 1024) as u32).sum())
+        .unwrap_or(0);
+    let _ = k.set_value("DisplayName", &"LabLock - Pengunci Komputer Laboratorium".to_string());
+    let _ = k.set_value("DisplayVersion", &env!("CARGO_PKG_VERSION").to_string());
+    let _ = k.set_value("Publisher", &cfg.institution_name);
+    let _ = k.set_value("DisplayIcon", &admin);
+    let _ = k.set_value("InstallLocation", &INSTALL_DIR.to_string());
+    let _ = k.set_value("UninstallString", &format!("\"{admin}\" --uninstall"));
+    let _ = k.set_value("NoModify", &1u32);
+    let _ = k.set_value("NoRepair", &1u32);
+    let _ = k.set_value("EstimatedSize", &size_kb);
+}
+
+pub fn remove_uninstall_entry() {
+    let _ = RegKey::predef(HKEY_LOCAL_MACHINE).delete_subkey_all(UNINSTALL_KEY);
 }

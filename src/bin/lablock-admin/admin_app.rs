@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub fn main() {
     // Minta hak administrator (muncul jendela UAC) bila belum.
-    if !util::is_elevated() && relaunch_as_admin() {
+    if !util::is_elevated() && relaunch_as_admin("") {
         return;
     }
     let options = eframe::NativeOptions {
@@ -23,15 +23,17 @@ pub fn main() {
     let _ = eframe::run_native("LabLock Admin", options, Box::new(|cc| Ok(Box::new(App::new(cc)))));
 }
 
-fn relaunch_as_admin() -> bool {
+/// Jalankan ulang program ini sebagai administrator (UAC) dengan argumen `args`.
+pub fn relaunch_as_admin(args: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let Ok(exe) = std::env::current_exe() else { return false };
     let exe = util::wide(&exe.to_string_lossy());
     let verb = util::wide("runas");
+    let params = util::wide(args);
     let r = unsafe {
-        ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(params.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL)
     };
     r.0 as isize > 32
 }
@@ -69,7 +71,6 @@ struct App {
     messages: Vec<(bool, String)>,
     check_path: String,
     check_result: Option<(bool, String)>,
-    confirm_uninstall: bool,
     imported_key: Option<String>,
     pw1: String,
     pw2: String,
@@ -97,7 +98,6 @@ impl App {
             messages: vec![],
             check_path: String::new(),
             check_result: None,
-            confirm_uninstall: false,
             imported_key: None,
             pw1: String::new(),
             pw2: String::new(),
@@ -656,28 +656,13 @@ impl App {
                 }
             });
         });
-        card(ui, "🗑  Hapus LabLock", "Sebaiknya nonaktifkan dulu dan biarkan akun mahasiswa login sekali agar pembatasan per akun ikut dicabut.", |ui| {
-            if !self.confirm_uninstall {
-                if ui.add(egui::Button::new(RichText::new("Uninstall LabLock…").color(RED)).stroke(Stroke::new(1.0_f32, RED))).clicked() {
-                    self.confirm_uninstall = true;
+        card(ui, "🗑  Hapus LabLock", "Satu klik: penguncian dimatikan, pembatasan dicabut dari semua akun, lalu program dihapus. Bisa juga lewat Settings → Apps → LabLock → Uninstall.", |ui| {
+            if ui.add(egui::Button::new(RichText::new("Uninstall LabLock…").color(RED)).stroke(Stroke::new(1.0_f32, RED))).clicked() {
+                if let Ok(exe) = std::env::current_exe() {
+                    if std::process::Command::new(exe).arg("--uninstall").spawn().is_ok() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
-            } else {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Yakin menghapus LabLock dari komputer ini?").strong().color(RED));
-                    if ui.add(primary("Ya, hapus", RED)).clicked() {
-                        let (_, log) = admin::uninstall();
-                        for l in log {
-                            self.say(true, l);
-                        }
-                        self.confirm_uninstall = false;
-                        self.cfg = admin::initial_config();
-                        self.saved = self.cfg.clone();
-                        self.installed = false;
-                    }
-                    if ui.button("Batal").clicked() {
-                        self.confirm_uninstall = false;
-                    }
-                });
             }
         });
     }

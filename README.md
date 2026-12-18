@@ -53,7 +53,7 @@ lablock log 50                     # 50 aktivitas terakhir
 lablock export D:\lab.toml         # simpan pengaturan untuk PC lain
 lablock import D:\lab.toml         # pakai pengaturan dari PC lain
 lablock set-password RAHASIA       # atur password buka-kunci
-lablock uninstall                  # hapus
+lablock uninstall                  # hapus (satu langkah)
 ```
 
 ## Mengatur aturan
@@ -120,7 +120,16 @@ LabLock adalah lapisan pengaman praktis, bukan pengganti kebijakan resmi Windows
 - Pemblokiran program ditangani service SYSTEM yang tidak bisa ditutup mahasiswa. Agen (kunci File Explorer) masih bisa ditutup lewat terminal IDE, tetapi dihidupkan lagi oleh service dalam ±3 detik.
 - Folder OneDrive per akun (`C:\Users\*\AppData\Local\Microsoft\OneDrive\`) diizinkan secara bawaan agar OneDrive tidak terus diblokir saat login. Hapus dari daftar jika OneDrive tidak dipakai di lab.
 - Dialog Open/Save di dalam aplikasi masih bisa menampilkan folder di drive yang sama dengan folder proyek (misal `D:\` lainnya). Gunakan drive/partisi khusus untuk proyek jika perlu.
-- Pembatasan per akun dicabut otomatis saat akun login setelah `lablock disable`. Jalankan `disable` dan biarkan akun mahasiswa login sekali sebelum `uninstall`.
+
+
+## Uninstall
+
+Cukup satu langkah, dari akun admin:
+
+- **Settings → Apps → LabLock → Uninstall**, atau
+- **LabLock Admin → Lainnya → Uninstall LabLock…**
+
+lalu klik **Uninstall** di jendela konfirmasi. LabLock otomatis mematikan penguncian, menghapus service, **mencabut pembatasan dari semua akun mahasiswa** (tanpa perlu login satu per satu), menyalin log ke Desktop (opsional), dan menghapus folder program. Restart komputer setelahnya. Folder proyek mahasiswa tidak ikut dihapus.
 
 ## Build dari kode sumber
 
