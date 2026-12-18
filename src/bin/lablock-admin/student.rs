@@ -110,12 +110,20 @@ impl eframe::App for IdentityApp {
                     ui.label(RichText::new("🔒 Laboratorium Komputer").size(30.0).strong().color(Color32::WHITE));
                     ui.label(RichText::new(format!("Komputer {}", self.computer)).size(16.0).color(Color32::from_gray(200)));
                     ui.add_space(20.0);
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(((avail.x - 476.0) / 2.0).max(0.0));
                     egui::Frame::none()
                         .fill(Color32::WHITE)
                         .rounding(10.0)
                         .inner_margin(28.0)
-                        .show(ui, |ui| {
+                        .show(ui, |ui| ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(420.0);
+                            // Kolom isian terlihat jelas di atas kartu putih.
+                            let v = ui.visuals_mut();
+                            v.extreme_bg_color = Color32::from_gray(243);
+                            v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_gray(170));
+                            v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_gray(120));
                             ui.label(RichText::new("Masukkan identitas Anda").size(20.0).strong());
                             ui.label(RichText::new("Identitas dicatat selama Anda memakai komputer ini.").color(GRAY));
                             ui.add_space(12.0);
@@ -137,7 +145,7 @@ impl eframe::App for IdentityApp {
                             if ui.add(btn).clicked() || enter {
                                 self.submit(ctx);
                             }
-                        });
+                        }));
                 });
             });
     }
