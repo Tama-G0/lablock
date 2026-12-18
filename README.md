@@ -13,15 +13,20 @@ Akun admin/dosen tidak terkena penguncian.
 
 | File | Fungsi |
 |---|---|
-| `lablock.exe` | Alat admin (install, enable, disable, status, uninstall) |
+| `lablock-admin.exe` | **Aplikasi admin dengan tampilan jendela** (pasang, atur, aktif/nonaktif, cek program, uninstall) |
+| `lablock.exe` | Alat admin versi baris perintah (untuk skrip) |
 | `lablock-agent.exe` | Agen tanpa jendela yang berjalan otomatis di setiap akun saat login |
 | `src/` | Kode sumber Rust |
 
 ## Cara pasang (per komputer lab)
 
 1. **Pastikan akun mahasiswa bertipe *Standard User*, bukan Administrator.** Ini wajib: akun Administrator bisa mencabut pembatasan apa pun.
-2. Salin `lablock.exe` dan `lablock-agent.exe` ke satu folder (misal flashdisk atau `C:\Temp`).
-3. Buka **Command Prompt → Run as administrator**, masuk ke folder itu, lalu jalankan:
+2. Salin ketiga file .exe ke satu folder (misal flashdisk atau `C:\Temp`).
+3. Klik dua kali **`lablock-admin.exe`** dan pilih **Yes** di jendela UAC. Pilih folder proyek, periksa daftar akun yang tidak dikunci, lalu klik **Pasang LabLock**.
+
+   Setelah terpasang, aplikasi ini ada di `C:\Program Files\LabLock\lablock-admin.exe`. Bukalah dari akun admin untuk mengubah pengaturan, mengaktifkan/menonaktifkan penguncian, mengecek program, atau uninstall.
+
+   **Alternatif lewat baris perintah:** buka Command Prompt → Run as administrator, masuk ke folder itu, lalu jalankan:
 
    ```
    lablock install --folder "D:\Proyek"
@@ -75,6 +80,8 @@ Di Windows (dengan Rust terpasang dari https://rustup.rs):
 cargo build --release
 ```
 
-Hasil: `target\release\lablock.exe` dan `target\release\lablock-agent.exe`.
+Hasil: `lablock-admin.exe`, `lablock.exe`, dan `lablock-agent.exe` di `target\release\`.
+
+Setiap push ke `main` juga di-build otomatis oleh GitHub Actions (lihat tab Actions → Artifacts). Tag `v*` akan menerbitkan `LabLock.zip` di Releases.
 
 Cross-compile dari Linux: `rustup target add x86_64-pc-windows-gnu`, pasang `gcc-mingw-w64-x86-64`, lalu `cargo build --release --target x86_64-pc-windows-gnu`.

@@ -77,6 +77,9 @@ impl Default for Config {
 
 impl Config {
     pub fn load() -> Result<Config, String> {
+        if !Path::new(CONFIG_PATH).exists() {
+            return Err(format!("{CONFIG_PATH} belum ada (LabLock belum dipasang)"));
+        }
         let text = std::fs::read_to_string(CONFIG_PATH)
             .map_err(|e| format!("tidak bisa membaca {CONFIG_PATH}: {e}"))?;
         toml::from_str(&text).map_err(|e| format!("format {CONFIG_PATH} salah: {e}"))
