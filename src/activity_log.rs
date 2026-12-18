@@ -61,6 +61,26 @@ pub fn now_string() -> String {
     )
 }
 
+/// Tanggal & jam lokal dalam Bahasa Indonesia, misal "Jumat, 18 Desember 2026 · 17:50".
+#[cfg(windows)]
+pub fn pretty_now() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    const HARI: [&str; 7] = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+    const BULAN: [&str; 12] = [
+        "Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September",
+        "Oktober", "November", "Desember",
+    ];
+    format!(
+        "{}, {} {} {} · {:02}:{:02}",
+        HARI[(t.wDayOfWeek as usize) % 7],
+        t.wDay,
+        BULAN[(t.wMonth as usize).clamp(1, 12) - 1],
+        t.wYear,
+        t.wHour,
+        t.wMinute
+    )
+}
+
 /// Tambahkan satu entri ke file log bulan ini.
 #[cfg(windows)]
 pub fn append(e: &Entry) -> std::io::Result<()> {

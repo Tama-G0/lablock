@@ -32,6 +32,8 @@ pub struct Config {
     pub lock_appearance: bool,
     pub wallpaper: String,
     pub unlock_salt: String,
+    pub institution_name: String,
+    pub lab_name: String,
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -91,6 +93,8 @@ impl Default for Config {
             lock_appearance: true,
             wallpaper: String::new(),
             unlock_salt: String::new(),
+            institution_name: "PSDKU Politeknik Negeri Pontianak di Kabupaten Sukamara".into(),
+            lab_name: "Laboratorium Komputer".into(),
         }
     }
 }
@@ -190,6 +194,10 @@ nim_min_length = {nim_len}
 per_student_folder = {per_student}
 
 # ---------------------------------------------------------------- Tampilan
+# Nama instansi dan laboratorium yang tampil di layar login & pesan.
+institution_name = '{institution}'
+lab_name = '{lab}'
+
 # Kunci wallpaper, tema, tampilan, dan taskbar.
 lock_appearance = {lock_app}
 
@@ -218,6 +226,8 @@ unlock_salt = '{salt}'
             lock_app = self.lock_appearance,
             wallpaper = self.wallpaper,
             salt = self.unlock_salt,
+            institution = self.institution_name.replace('\'', "`"),
+            lab = self.lab_name.replace('\'', "`"),
         )
     }
 

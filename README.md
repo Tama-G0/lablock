@@ -1,5 +1,7 @@
 # LabLock — Pengunci Komputer Laboratorium (Windows)
 
+**PSDKU Politeknik Negeri Pontianak di Kabupaten Sukamara**
+
 Aplikasi Rust untuk komputer lab agar mahasiswa:
 
 - **tidak bisa menginstal aplikasi** (installer .exe/.msi, Microsoft Store, winget diblokir),
@@ -90,6 +92,10 @@ Jika `per_student_folder` aktif (bawaan), File Explorer mahasiswa dikunci ke `D:
 3. Selama terbuka, semua pembatasan dicabut untuk sesi itu saja. Setelah waktunya habis, atau setelah menekan **Kunci sekarang**, kunci aktif lagi dan program yang dibuka selama itu ditutup.
 
 Password diperiksa oleh service SYSTEM dengan kunci rahasia yang hanya bisa dibaca admin, jadi mahasiswa tidak bisa memalsukannya. Setiap buka/kunci kembali tercatat di log.
+
+## Nama instansi & logo
+
+Logo Polnep dipakai sebagai ikon aplikasi dan tampil di aplikasi admin, layar login mahasiswa, dan jendela buka-kunci. Nama instansi dan nama laboratorium bisa diubah di aplikasi admin → **Tampilan** (`institution_name`, `lab_name`). Untuk mengganti logo, ganti `assets/logo.png` dan `assets/lablock.ico` lalu build ulang.
 
 ## Kunci tampilan
 

@@ -337,7 +337,8 @@ impl Worker {
             }
         }
         self.last_notice.insert(session, Instant::now());
-        let title: Vec<u16> = "LabLock - Komputer Laboratorium".encode_utf16().collect();
+        let lab = self.cfg.as_ref().map(|c| c.lab_name.clone()).unwrap_or_default();
+        let title: Vec<u16> = format!("LabLock - {lab}").encode_utf16().collect();
         let mut text = format!("\"{program}\" diblokir oleh LabLock.\n\n{reason}");
         if !path.is_empty() {
             text.push_str(&format!("\n\n{path}"));
