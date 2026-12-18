@@ -1,5 +1,5 @@
 //! Pengaturan registry & Windows yang dipakai LabLock.
-use crate::config::{Config, DATA_DIR, INSTALL_DIR};
+use crate::config::{Config, DATA_DIR, INSTALL_DIR, LOG_DIR};
 use crate::util::run;
 use winreg::enums::*;
 use winreg::RegKey;
@@ -64,28 +64,12 @@ pub fn register_autostart() -> Vec<String> {
         .create_subkey(RUN_KEY)
         .and_then(|(k, _)| k.set_value("LabLock", &format!("\"{}\"", agent_path())))
     {
-        Ok(_) => log.push("  [OK] Agen berjalan otomatis saat login (Run key)".into()),
+        Ok(_) => log.push("  [OK] Agen berjalan otomatis saat login".into()),
         Err(e) => log.push(format!("  [GAGAL] Run key: {e}")),
     }
 
-    // Scheduled task: menyalakan ulang agen tiap 1 menit jika dimatikan.
-    let xml = task_xml();
-    let xml_path = format!(r"{DATA_DIR}\task.xml");
-    let mut bytes: Vec<u8> = vec![0xFF, 0xFE]; // UTF-16 LE BOM
-    for u in xml.encode_utf16() {
-        bytes.extend_from_slice(&u.to_le_bytes());
-    }
-    if let Err(e) = std::fs::write(&xml_path, bytes) {
-        log.push(format!("  [GAGAL] tulis task.xml: {e}"));
-        return log;
-    }
-    let (ok, out) = run("schtasks", &["/Create", "/F", "/TN", TASK_NAME, "/XML", &xml_path]);
-    let _ = std::fs::remove_file(&xml_path);
-    if ok {
-        log.push("  [OK] Agen dinyalakan ulang otomatis bila ditutup (Task Scheduler)".into());
-    } else {
-        log.push(format!("  [PERINGATAN] Task Scheduler gagal: {}", out.trim()));
-    }
+    // Versi lama memakai Task Scheduler; kini diganti service SYSTEM.
+    let _ = run("schtasks", &["/Delete", "/F", "/TN", TASK_NAME]);
     log
 }
 
@@ -93,44 +77,6 @@ pub fn unregister_autostart() {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     del_value(&hklm, RUN_KEY, "LabLock");
     let _ = run("schtasks", &["/Delete", "/F", "/TN", TASK_NAME]);
-}
-
-fn task_xml() -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>LabLock: menjaga agen pengunci lab tetap berjalan.</Description></RegistrationInfo>
-  <Triggers>
-    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
-    <TimeTrigger>
-      <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
-      <StartBoundary>2020-01-01T00:00:00</StartBoundary>
-      <Enabled>true</Enabled>
-    </TimeTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <GroupId>S-1-5-32-545</GroupId>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <AllowHardTerminate>false</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <Enabled>true</Enabled>
-    <Hidden>true</Hidden>
-  </Settings>
-  <Actions Context="Author">
-    <Exec><Command>{}</Command></Exec>
-  </Actions>
-</Task>
-"#,
-        agent_path()
-    )
 }
 
 /// Konfigurasi hanya bisa diubah admin; folder proyek bisa ditulisi mahasiswa.
@@ -153,6 +99,25 @@ pub fn set_folder_permissions(cfg: &Config) -> Vec<String> {
         format!("  [OK] {DATA_DIR} hanya bisa diubah admin")
     } else {
         format!("  [GAGAL] izin {DATA_DIR}: {}", out.trim())
+    });
+
+    // Log aktivitas hanya bisa dibaca admin.
+    let _ = std::fs::create_dir_all(LOG_DIR);
+    let (ok, out) = run(
+        "icacls",
+        &[
+            LOG_DIR,
+            "/inheritance:r",
+            "/grant:r",
+            &format!("{SID_ADMINS}:(OI)(CI)F"),
+            "/grant:r",
+            &format!("{SID_SYSTEM}:(OI)(CI)F"),
+        ],
+    );
+    log.push(if ok {
+        format!("  [OK] Log aktivitas: {LOG_DIR} (hanya admin)")
+    } else {
+        format!("  [GAGAL] izin {LOG_DIR}: {}", out.trim())
     });
 
     match std::fs::create_dir_all(&cfg.project_folder) {

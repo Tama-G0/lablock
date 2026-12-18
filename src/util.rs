@@ -25,7 +25,15 @@ pub fn norm_path(p: &str) -> String {
 }
 
 /// Apakah `path` berada di dalam (atau sama dengan) folder `dir`?
+/// `*` di `dir` cocok dengan satu nama folder apa saja, misal `C:\Users\*\AppData\`.
 pub fn is_inside(path: &str, dir: &str) -> bool {
+    if dir.contains('*') {
+        let d = norm_path(dir);
+        let p = norm_path(path);
+        let ds: Vec<&str> = d.trim_end_matches('\\').split('\\').collect();
+        let ps: Vec<&str> = p.split('\\').collect();
+        return ps.len() >= ds.len() && ds.iter().zip(&ps).all(|(a, b)| *a == "*" || a == b);
+    }
     let d = norm_dir(dir);
     let p = norm_path(path);
     p == d.trim_end_matches('\\') || p.starts_with(&d)
@@ -100,6 +108,14 @@ mod tests {
         assert_eq!(file_url_to_path("file:///D:/Proyek/Tugas%201").unwrap(), r"D:\Proyek\Tugas 1");
         assert_eq!(file_url_to_path("file://server/share/x").unwrap(), r"\\server\share\x");
         assert!(file_url_to_path("").is_none());
+    }
+
+    #[test]
+    fn wildcard() {
+        let od = r"C:\Users\*\AppData\Local\Microsoft\OneDrive\";
+        assert!(is_inside(r"C:\Users\mhs01\AppData\Local\Microsoft\OneDrive\OneDrive.exe", od));
+        assert!(is_inside(r"C:\Users\mhs01\AppData\Local\Microsoft\OneDrive\24.1\x.exe", od));
+        assert!(!is_inside(r"C:\Users\mhs01\Downloads\OneDrive.exe", od));
     }
 
     #[test]

@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force LabLock | Out-Null
-          Copy-Item target/release/lablock-admin.exe, target/release/lablock.exe, target/release/lablock-agent.exe, README.md LabLock/
+          Copy-Item target/release/lablock-admin.exe, target/release/lablock.exe, target/release/lablock-agent.exe, target/release/lablock-service.exe, README.md LabLock/
           Compress-Archive -Path LabLock -DestinationPath LabLock.zip
       - uses: actions/upload-artifact@v4
         with:

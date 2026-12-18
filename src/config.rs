@@ -4,6 +4,10 @@ use std::path::Path;
 pub const DATA_DIR: &str = r"C:\ProgramData\LabLock";
 pub const CONFIG_PATH: &str = r"C:\ProgramData\LabLock\config.toml";
 pub const INSTALL_DIR: &str = r"C:\Program Files\LabLock";
+pub const LOG_DIR: &str = r"C:\ProgramData\LabLock\logs";
+pub const SERVICE_NAME: &str = "LabLock";
+/// Mutex global yang dibuat service; agen memakainya untuk tahu service berjalan.
+pub const SERVICE_MUTEX: &str = "Global\\LabLockService";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -35,6 +39,7 @@ impl Default for Config {
                 r"C:\Windows\",
                 r"C:\Program Files\",
                 r"C:\Program Files (x86)\",
+                r"C:\Users\*\AppData\Local\Microsoft\OneDrive\",
             ]),
             // Folder di dalam C:\Windows yang bisa ditulisi pengguna biasa.
             denied_paths: strings(&[
@@ -127,6 +132,7 @@ exempt_users = {exempt}
 # (tempat aplikasi yang sudah diinstal admin).
 # Jika ada aplikasi resmi yang terpasang di folder lain
 # (misal C:\Users\...\AppData\Local\Programs\...), tambahkan di sini.
+# Tanda * berarti "nama folder apa saja", misal C:\Users\*\AppData\...
 allowed_paths = {allowed}
 
 # Pengecualian: folder di dalam allowed_paths yang tetap diblokir
@@ -192,6 +198,23 @@ check_interval_ms = {interval}
 
     pub fn is_blocked_from_shell(&self, exe_name: &str) -> bool {
         self.blocked_from_shell.iter().any(|b| b.eq_ignore_ascii_case(exe_name))
+    }
+
+    /// Alasan program diblokir, atau None jika diizinkan.
+    /// `path` = lokasi file program (None jika tidak bisa dibaca).
+    pub fn block_reason(&self, name: &str, parent: &str, path: Option<&str>) -> Option<String> {
+        if self.is_blocked_name(name) {
+            return Some("Program ini tidak diizinkan di laboratorium.".into());
+        }
+        if self.is_blocked_from_shell(name) && parent.eq_ignore_ascii_case("explorer.exe") {
+            return Some("Program ini tidak boleh dibuka langsung.".into());
+        }
+        match path {
+            Some(p) if !self.is_program_allowed(p) => {
+                Some("Hanya aplikasi yang sudah diinstal admin yang boleh dijalankan.".into())
+            }
+            _ => None,
+        }
     }
 
     /// Huruf drive folder proyek (misal 'D'), jika ada.

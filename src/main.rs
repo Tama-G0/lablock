@@ -17,6 +17,7 @@ Perintah di bawah dijalankan dari Command Prompt "Run as administrator".
   lablock install [--folder D:\Proyek] [--exempt NAMA_AKUN ...]
   lablock enable | disable | status | uninstall
   lablock check "C:\path\program.exe"
+  lablock log [JUMLAH]      tampilkan program yang terakhir diblokir (bawaan 20)
 "#;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,6 +60,11 @@ Perintah di bawah dijalankan dari Command Prompt "Run as administrator".
                 println!("Status            : {}", if c.enabled { "AKTIF" } else { "NONAKTIF" });
                 println!("Folder proyek     : {}", c.project_folder);
                 println!("Akun dikecualikan : {}", c.exempt_users.join(", "));
+                println!("Service (SYSTEM)  : {}", match admin::service_running() {
+                    Some(true) => "berjalan",
+                    Some(false) => "BERHENTI",
+                    None => "belum terpasang",
+                });
                 println!("Agen berjalan     : {}", if admin::agent_running() { "ya" } else { "tidak" });
                 0
             }
@@ -72,6 +78,17 @@ Perintah di bawah dijalankan dari Command Prompt "Run as administrator".
             }
             None => { eprintln!("Pemakaian: lablock check \"C:\\path\\program.exe\""); 1 }
         },
+        "log" => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20);
+            let entries = admin::recent_log(n);
+            if entries.is_empty() {
+                println!("Belum ada program yang diblokir.");
+            }
+            for e in entries.iter().rev() {
+                println!("{}  {:<12} {:<14} {}  ({})", e.time, e.computer, e.user, e.program, e.path);
+            }
+            0
+        }
         _ => { println!("{HELP}"); 0 }
     };
     std::process::exit(code);

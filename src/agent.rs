@@ -1,36 +1,24 @@
 //! Agen yang berjalan di sesi setiap pengguna dan menegakkan aturan.
-use crate::config::Config;
+use crate::config::{Config, SERVICE_MUTEX};
 use crate::policy;
+use crate::procs;
 use crate::util::{current_user, file_url_to_path, is_elevated, is_inside, wide};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, BSTR, PCWSTR, PWSTR, VARIANT};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+use windows::core::{Interface, BSTR, PCWSTR, VARIANT};
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
-use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-};
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::UI::Shell::{IShellWindows, IWebBrowser2, ShellWindows};
 use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
 };
 
 static NOTICE_OPEN: AtomicBool = AtomicBool::new(false);
-
-struct Proc {
-    pid: u32,
-    ppid: u32,
-    name: String,
-}
 
 pub fn run() {
     // Satu agen per sesi login.
@@ -47,10 +35,7 @@ pub fn run() {
     let user = current_user();
     let elevated = is_elevated();
     let my_pid = unsafe { GetCurrentProcessId() };
-    let mut my_session = 0u32;
-    unsafe {
-        let _ = ProcessIdToSessionId(my_pid, &mut my_session);
-    }
+    let my_session = procs::session_of(my_pid).unwrap_or(0);
 
     let mut cfg: Option<Config> = None;
     let mut cfg_mtime = None;
@@ -93,107 +78,46 @@ pub fn run() {
             last_policy = Instant::now();
         }
 
-        enforce_processes(&c, my_pid, my_session, &mut allowed_cache);
+        // Jika service SYSTEM berjalan, pemblokiran program (dan log) ditangani service.
+        // Agen hanya memblokir sendiri sebagai cadangan bila service tidak ada.
+        if !procs::named_mutex_exists(SERVICE_MUTEX) {
+            enforce_processes(&c, my_pid, my_session, &mut allowed_cache);
+        }
         enforce_explorer_windows(&c);
 
         std::thread::sleep(Duration::from_millis(c.check_interval_ms.clamp(100, 5000)));
     }
 }
 
-fn snapshot() -> Vec<Proc> {
-    let mut out = vec![];
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return out;
-        };
-        let mut e = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snap, &mut e).is_ok() {
-            loop {
-                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-                out.push(Proc {
-                    pid: e.th32ProcessID,
-                    ppid: e.th32ParentProcessID,
-                    name: String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase(),
-                });
-                if Process32NextW(snap, &mut e).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(snap);
-    }
-    out
-}
-
 fn enforce_processes(cfg: &Config, my_pid: u32, my_session: u32, cache: &mut HashSet<u32>) {
-    let procs = snapshot();
-    let names: HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
+    let list = procs::snapshot();
+    let names: HashMap<u32, &str> = list.iter().map(|p| (p.pid, p.name.as_str())).collect();
     cache.retain(|pid| names.contains_key(pid));
 
-    for p in &procs {
+    for p in &list {
         if p.pid <= 4 || p.pid == my_pid || cache.contains(&p.pid) {
             continue;
         }
-        let mut sess = u32::MAX;
-        unsafe {
-            if ProcessIdToSessionId(p.pid, &mut sess).is_err() || sess != my_session {
-                continue;
-            }
+        if procs::session_of(p.pid) != Some(my_session) {
+            continue;
         }
-
         let parent = names.get(&p.ppid).copied().unwrap_or("");
-        let reason = if cfg.is_blocked_name(&p.name) {
-            Some("Program ini tidak diizinkan di laboratorium.".to_string())
-        } else if cfg.is_blocked_from_shell(&p.name) && parent == "explorer.exe" {
-            Some("Program ini tidak boleh dibuka langsung.".to_string())
-        } else {
-            match image_path(p.pid) {
-                None => {
-                    // Tidak bisa dibaca (proses milik sistem/admin): biarkan.
-                    cache.insert(p.pid);
-                    None
-                }
-                Some(path) if cfg.is_program_allowed(&path) => {
-                    cache.insert(p.pid);
-                    None
-                }
-                Some(path) => Some(format!(
-                    "Hanya aplikasi yang sudah diinstal admin yang boleh dijalankan.\n\n{path}"
-                )),
+        let path = procs::image_path(p.pid);
+        if path.is_none() && !cfg.is_blocked_name(&p.name) {
+            // Tidak bisa dibaca (proses milik sistem/admin): biarkan.
+            cache.insert(p.pid);
+            continue;
+        }
+        match cfg.block_reason(&p.name, parent, path.as_deref()) {
+            None => {
+                cache.insert(p.pid);
             }
-        };
-
-        if let Some(r) = reason {
-            if kill(p.pid) && cfg.show_notification {
-                notify(&p.name, &r);
+            Some(r) => {
+                if procs::kill(p.pid) && cfg.show_notification {
+                    notify(&p.name, &format!("{r}\n\n{}", path.unwrap_or_default()));
+                }
             }
         }
-    }
-}
-
-fn image_path(pid: u32) -> Option<String> {
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
-        let _ = CloseHandle(h);
-        r.ok()?;
-        Some(String::from_utf16_lossy(&buf[..len as usize]))
-    }
-}
-
-fn kill(pid: u32) -> bool {
-    unsafe {
-        let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
-            return false;
-        };
-        let ok = TerminateProcess(h, 1).is_ok();
-        let _ = CloseHandle(h);
-        ok
     }
 }
 

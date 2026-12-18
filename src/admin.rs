@@ -1,9 +1,11 @@
 //! Logika admin yang dipakai bersama oleh CLI (lablock.exe) dan UI (lablock-admin.exe).
 use crate::config::{Config, CONFIG_PATH, DATA_DIR, INSTALL_DIR};
-use crate::{policy, util};
+use crate::service::control as svc;
+use crate::{activity_log, policy, util};
 use std::path::PathBuf;
 
-pub const PROGRAM_FILES: [&str; 3] = ["lablock.exe", "lablock-agent.exe", "lablock-admin.exe"];
+pub const PROGRAM_FILES: [&str; 4] = ["lablock.exe", "lablock-agent.exe", "lablock-service.exe", "lablock-admin.exe"];
+const REQUIRED: [&str; 2] = ["lablock-agent.exe", "lablock-service.exe"];
 
 pub fn is_installed() -> bool {
     Config::exists()
@@ -39,6 +41,8 @@ pub fn install(cfg: &Config) -> (bool, Vec<String>) {
         log.push("Tidak bisa menentukan lokasi program.".into());
         return (false, log);
     };
+    // Hentikan versi lama agar file .exe bisa ditimpa.
+    svc::stop();
     let _ = util::run("taskkill", &["/F", "/IM", "lablock-agent.exe"]);
     std::thread::sleep(std::time::Duration::from_millis(500));
     if let Err(e) = std::fs::create_dir_all(INSTALL_DIR) {
@@ -52,7 +56,7 @@ pub fn install(cfg: &Config) -> (bool, Vec<String>) {
             continue;
         }
         if !src.exists() {
-            if f == "lablock-agent.exe" {
+            if REQUIRED.contains(&f) {
                 log.push(format!("[GAGAL] {f} tidak ditemukan di {}", here.display()));
                 return (false, log);
             }
@@ -75,6 +79,13 @@ pub fn install(cfg: &Config) -> (bool, Vec<String>) {
     log.extend(policy::set_folder_permissions(&cfg));
     log.extend(policy::apply_machine_policies());
     log.extend(policy::register_autostart());
+    match svc::install_and_start() {
+        Ok(_) => log.push("[OK] Service LabLock (SYSTEM) terpasang dan berjalan".into()),
+        Err(e) => {
+            log.push(format!("[GAGAL] Service LabLock: {e}"));
+            return (false, log);
+        }
+    }
     log.push(format!("Akun yang TIDAK dikunci: {}", cfg.exempt_users.join(", ")));
     log.push(format!("Folder proyek mahasiswa: {}", cfg.project_folder));
     (true, log)
@@ -119,13 +130,16 @@ pub fn uninstall() -> (bool, Vec<String>) {
         cfg.enabled = false;
         let _ = cfg.write_with_comments();
     }
+    svc::uninstall();
     policy::unregister_autostart();
     policy::remove_machine_policies();
     let _ = util::run("taskkill", &["/F", "/IM", "lablock-agent.exe"]);
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let _ = std::fs::remove_file(PathBuf::from(INSTALL_DIR).join("lablock-agent.exe"));
+    for f in ["lablock-agent.exe", "lablock-service.exe"] {
+        let _ = std::fs::remove_file(PathBuf::from(INSTALL_DIR).join(f));
+    }
     let _ = std::fs::remove_dir_all(DATA_DIR);
-    log.push("[OK] Autostart, kebijakan, dan konfigurasi dihapus.".into());
+    log.push("[OK] Service, autostart, kebijakan, konfigurasi, dan log dihapus.".into());
     log.push(format!("Hapus folder {INSTALL_DIR} secara manual jika masih ada."));
     log.push("Catatan: pembatasan per akun mahasiswa dicabut otomatis jika LabLock dinonaktifkan dan akun itu login sekali sebelum uninstall.".into());
     (true, log)
@@ -145,4 +159,14 @@ pub fn check_program(cfg: &Config, path: &str) -> (bool, String) {
     } else {
         (false, "DIBLOKIR (bukan di folder aplikasi yang diizinkan)".into())
     }
+}
+
+/// Some(true) = service berjalan, Some(false) = berhenti, None = belum terpasang.
+pub fn service_running() -> Option<bool> {
+    svc::is_running()
+}
+
+/// Entri log aktivitas terbaru (paling baru di depan).
+pub fn recent_log(limit: usize) -> Vec<activity_log::Entry> {
+    activity_log::read_recent(limit)
 }

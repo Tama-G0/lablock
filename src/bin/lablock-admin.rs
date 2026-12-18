@@ -13,7 +13,8 @@ fn main() {
 mod gui {
     use eframe::egui::{self, Color32, RichText};
     use lablock::admin;
-    use lablock::config::{Config, CONFIG_PATH};
+    use lablock::activity_log::Entry;
+    use lablock::config::{Config, CONFIG_PATH, LOG_DIR};
     use lablock::util;
     use std::time::{Duration, Instant};
 
@@ -59,6 +60,7 @@ mod gui {
         Beranda,
         FolderAkun,
         Aplikasi,
+        Log,
         Lainnya,
     }
 
@@ -76,6 +78,10 @@ mod gui {
         cfg: Config,
         saved: Config,
         agent: bool,
+        service: Option<bool>,
+        log_entries: Vec<Entry>,
+        log_filter: String,
+        log_loaded: bool,
         tab: Tab,
         inputs: Inputs,
         log: Vec<(bool, String)>,
@@ -107,6 +113,10 @@ mod gui {
                 saved: cfg.clone(),
                 cfg,
                 agent: false,
+                service: None,
+                log_entries: vec![],
+                log_filter: String::new(),
+                log_loaded: false,
                 tab: Tab::Beranda,
                 inputs: Inputs::default(),
                 log: vec![],
@@ -158,6 +168,7 @@ mod gui {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
             if self.last_refresh.elapsed() > Duration::from_secs(3) {
                 self.agent = admin::agent_running();
+                self.service = admin::service_running();
                 self.last_refresh = Instant::now();
             }
             ctx.request_repaint_after(Duration::from_secs(3));
@@ -177,7 +188,12 @@ mod gui {
                         };
                         ui.label(RichText::new(txt).strong().color(col));
                         if self.installed {
-                            ui.label(RichText::new(if self.agent { "Agen: berjalan •" } else { "Agen: tidak berjalan •" }).color(GRAY));
+                            let (t, c) = match self.service {
+                                Some(true) => ("Service: berjalan •", GRAY),
+                                Some(false) => ("Service: BERHENTI •", RED),
+                                None => ("Service: belum terpasang •", RED),
+                            };
+                            ui.label(RichText::new(t).color(c));
                         }
                     });
                 });
@@ -224,6 +240,7 @@ mod gui {
                     (Tab::Beranda, "🏠  Beranda"),
                     (Tab::FolderAkun, "📁  Folder & Akun"),
                     (Tab::Aplikasi, "📦  Aplikasi"),
+                    (Tab::Log, "📋  Log Aktivitas"),
                     (Tab::Lainnya, "⚙  Lainnya"),
                 ] {
                     if ui.add_sized([150.0, 32.0], egui::SelectableLabel::new(self.tab == t, label)).clicked() {
@@ -237,6 +254,7 @@ mod gui {
                     Tab::Beranda => self.home_page(ui),
                     Tab::FolderAkun => self.folder_page(ui),
                     Tab::Aplikasi => self.apps_page(ui),
+                    Tab::Log => self.log_page(ui),
                     Tab::Lainnya => self.other_page(ui),
                 });
             });
@@ -305,8 +323,12 @@ mod gui {
                 ui.label(RichText::new("Drive lain").strong());
                 ui.label(if self.saved.hide_other_drives { "Disembunyikan" } else { "Terlihat" });
                 ui.end_row();
-                ui.label(RichText::new("Agen").strong());
-                ui.label(if self.agent { "Berjalan" } else { "Tidak berjalan (hanya berjalan di akun yang sedang login)" });
+                ui.label(RichText::new("Service pengunci").strong());
+                match self.service {
+                    Some(true) => ui.label(RichText::new("Berjalan (tidak bisa ditutup mahasiswa)").color(GREEN)),
+                    Some(false) => ui.label(RichText::new("Berhenti. Klik Simpan/Aktifkan atau pasang ulang.").color(RED)),
+                    None => ui.label(RichText::new("Belum terpasang. Pasang ulang LabLock.").color(RED)),
+                };
                 ui.end_row();
             });
             ui.add_space(10.0);
@@ -338,6 +360,52 @@ mod gui {
             ui.collapsing("Lanjutan: folder yang tetap diblokir", |ui| {
                 ui.label(RichText::new("Folder di dalam C:\\Windows yang bisa ditulisi mahasiswa.").color(GRAY));
                 list_editor(ui, "denied", &mut self.cfg.denied_paths, &mut self.inputs.denied, Pick::Folder, "C:\\Windows\\Temp\\");
+            });
+        }
+
+        fn log_page(&mut self, ui: &mut egui::Ui) {
+            if !self.log_loaded {
+                self.log_entries = admin::recent_log(2000);
+                self.log_loaded = true;
+            }
+            ui.heading("Log Aktivitas");
+            ui.label(RichText::new("Program yang diblokir: kapan, di komputer mana, dan oleh akun siapa.").color(GRAY));
+            let today = self.log_entries.first().map(|_| today_prefix()).unwrap_or_default();
+            let n_today = self.log_entries.iter().filter(|e| e.time.starts_with(&today)).count();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Hari ini: {n_today} diblokir")).strong());
+                ui.label(RichText::new(format!("•  Total ditampilkan: {}", self.log_entries.len())).color(GRAY));
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.log_filter).desired_width(280.0).hint_text("Cari akun, program, tanggal…"));
+                if ui.button("↻ Muat ulang").clicked() {
+                    self.log_loaded = false;
+                }
+                if ui.button("📂 Buka folder log").on_hover_text("File .csv bisa dibuka di Excel").clicked() {
+                    let _ = std::process::Command::new("explorer.exe").arg(LOG_DIR).spawn();
+                }
+            });
+            ui.add_space(6.0);
+            let rows: Vec<&Entry> = self.log_entries.iter().filter(|e| e.matches(&self.log_filter)).take(500).collect();
+            if rows.is_empty() {
+                ui.label(RichText::new("Belum ada program yang diblokir.").color(GRAY));
+                return;
+            }
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                egui::Grid::new("log").striped(true).num_columns(5).spacing([16.0, 6.0]).show(ui, |ui| {
+                    for h in ["Waktu", "Komputer", "Akun", "Program", "Lokasi"] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for e in rows {
+                        ui.label(&e.time);
+                        ui.label(&e.computer);
+                        ui.label(&e.user);
+                        ui.label(RichText::new(&e.program).color(RED)).on_hover_text(&e.reason);
+                        ui.label(RichText::new(&e.path).color(GRAY));
+                        ui.end_row();
+                    }
+                });
             });
         }
 
@@ -406,6 +474,10 @@ mod gui {
     }
 
     // ---------------------------------------------------------------- komponen
+
+    fn today_prefix() -> String {
+        lablock::activity_log::now_string()[..10].to_string()
+    }
 
     fn section(ui: &mut egui::Ui, title: &str, desc: &str) {
         ui.add_space(4.0);
