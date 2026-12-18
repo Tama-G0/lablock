@@ -1,0 +1,33 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - name: Kemas
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force LabLock | Out-Null
+          Copy-Item target/release/lablock.exe, target/release/lablock-agent.exe, README.md LabLock/
+          Compress-Archive -Path LabLock -DestinationPath LabLock.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LabLock
+          path: LabLock/
+      - name: Rilis (jika tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: LabLock.zip
